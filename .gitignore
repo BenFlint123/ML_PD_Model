@@ -69,7 +69,19 @@ data/processed/*
 !data/raw/.gitkeep
 !data/interim/.gitkeep
 !data/processed/.gitkeep
+tests/test_data/*
+!tests/test_data/.gitkeep
 
 # Experiment tracking / misc local outputs
 mlruns/
 outputs/
+
+# quarto documentation
+docs/report/_output/
+docs/report/**/*.html
+docs/report/**/*.pdf
+docs/report/**/*_files/
+.quarto/
+docs/report/**/*.tex
+docs/report/**/*.log
+docs/report/**/*.aux

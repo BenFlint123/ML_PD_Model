@@ -1,0 +1,58 @@
+---
+title: "ML Probability of Default Model"
+author: "Ben Flint"
+format:
+  html: default
+  pdf: default
+bibliography: bibliography.bib
+execute:
+  echo: false   # hide code in the rendered report; set true to show it
+---
+
+```{python}
+#| label: setup
+# Quarto runs this file in a fresh Python session with the working directory set
+# to docs/report/, so locate the repo root the same way config.py does.
+from pathlib import Path
+
+import pandas as pd
+from sklearn.metrics import RocCurveDisplay, roc_auc_score
+
+from lib.model_development import LightGBMBinaryClassifier
+
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / ".git").exists())
+DATA = ROOT / "data" / "processed" / "basic_data_prep"
+
+X_train = pd.read_csv(DATA / "X_train.csv")
+X_test = pd.read_csv(DATA / "X_test.csv")
+y_train = pd.read_csv(DATA / "y_train.csv").squeeze("columns")
+y_test = pd.read_csv(DATA / "y_test.csv").squeeze("columns")
+
+# Restricted LightGBM challenger (same settings as notebook 04)
+model = LightGBMBinaryClassifier(
+    num_leaves=20,
+    max_depth=4,
+    min_child_samples=100,
+    n_estimators=60,
+    random_state=42,
+    lgbm_params={"verbose": -1},
+).fit(X_train, y_train)
+
+y_pred = model.predict_proba(X_test)[:, 1]
+auc = roc_auc_score(y_test, y_pred)
+gini = 2 * auc - 1
+```
+
+## Introduction
+
+We model the probability of default $\text{PD} = P(Y=1 \mid \mathbf{x})$
+following the Basel IRB framework [@bcbs2005irb].
+
+```{python}
+#| label: fig-roc
+#| fig-cap: "ROC curve on the hold-out set"
+RocCurveDisplay.from_predictions(y_test, y_pred);
+```
+
+The model achieves an AUC of `{python} f"{auc:.3f}"` (Gini `{python} f"{gini:.3f}"`)
+on the hold-out set (see @fig-roc).

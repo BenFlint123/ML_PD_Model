@@ -54,11 +54,13 @@ Working notes for the `refactor/sklearn_builders` branch.
 - LightGBM: name the hyperparameters you'll tune (`num_leaves`, `max_depth`, `learning_rate`, `n_estimators`, `random_state`, `min_child_samples`, `reg_lambda`), each defaulting to `None`, which means "use LightGBM's default". Everything else goes in a catch-all **dict** argument, `lgbm_params=None`. It must be a dict, never `**kwargs`, because `get_params` rejects varargs.
 - `_fit_backend` builds the backend from `self.get_params(deep=False)`: pop `lgbm_params`, drop the `None`s, raise on keys that are set both ways, then `LGBMClassifier(**named, **extra)`. This only works if every other constructor argument has exactly the same name as the `LGBMClassifier` argument.
 - Keys inside `lgbm_params` can't be tuned individually. To tune one, promote it to a named argument.
-- statsmodels uses `GLM(family=Binomial())` with `alpha`, `l1_wt` and `fit_intercept`. Details:
-  - `sm.add_constant(..., has_constant="add")`
-  - the penalty is a vector with 0 for the constant
-  - `alpha=0` uses `.fit()` and keeps inference; otherwise `.fit_regularized(method="elastic_net")`, which gives parameters only
-  - `Logit` only supports L1
+- statsmodels, **first version (decided 10 Dec 2026): `sm.Logit`**. Stay close to the textbook logit until a GLM write-up exists.
+  - constructor: `alpha=0.0` and `fit_intercept=True`. No `l1_wt`, because Logit only does L1.
+  - `sm.Logit(y, X_design, missing="raise")`, where `_design` uses `sm.add_constant(..., has_constant="add")`
+  - `alpha == 0` uses `.fit(disp=0)`; otherwise `.fit_regularized(method="l1", alpha=penalty, disp=0)`, where `penalty` is a vector with 0 for the constant
+  - L1 results keep `bse`, p-values and `summary()` for the coefficients that aren't zero. Good for the interpretable champion.
+  - `alpha` multiplies a penalty added to the **summed** negative log-likelihood, so it isn't scaled by n. Build grids relative to `n_train`.
+- **Later: switch to `GLM(family=Binomial())`** for elastic net (`l1_wt`) and other links. Its `alpha` uses the mean log-likelihood, so it is roughly the Logit `alpha` divided by n. A regularised GLM fit gives coefficients only, with no inference.
 
 ## Progress and remaining work (as of 9 Dec 2026)
 
@@ -72,7 +74,7 @@ Loose ends: the LightGBM docstring (remove the template filler); optional `__ini
    - `predict_proba` shape (n, 2) with rows summing to 1; string labels come back from `predict`
    - `get_params`, `clone`, and `set_params` / `GridSearchCV` inside a Pipeline; `lgbm_params` unchanged after fit
    - matches the old baseline with `random_state=42`
-5. **`RegularisedLogitClassifier`:** run `uv add statsmodels` first. Use `GLM(Binomial)` with `alpha`, `l1_wt` and `fit_intercept`; a `_design` helper using `has_constant="add"`; a penalty vector with 0 for the constant; `.fit()` when `alpha == 0`, otherwise `fit_regularized(method="elastic_net")`; `missing="raise"`; wrap predictions in `np.asarray`. Add tests.
-6. **`ModelRunner` rewrite:** a dataclass, a `from_frames` constructor, and `run()` that clones, fits and returns the same results-dict keys as the old builder. Type-hint the model as `StatisticalModel | Pipeline`.
+5. **`RegularisedLogitClassifier`** (statsmodels is already added). Use `sm.Logit` with `alpha` and `fit_intercept`; a `_design` helper using `has_constant="add"`; a penalty vector with 0 for the constant; `.fit(disp=0)` when `alpha == 0`, otherwise `fit_regularized(method="l1", disp=0)`; `missing="raise"`; wrap predictions in `np.asarray`. Add tests, including one with a perfectly separating feature.
+6. **`ModelRunner` rewrite:** a dataclass, a `from_frames` constructor, and `run()` that clones, fits and returns the same results-dict keys as the old builder. Type-hint the model as `StatisticalModel | Pipeline`. **Add a baseline test: `ModelRunner` on the baseline data must reproduce `pred_train` and `pred_test` (to 1e-12).**
 7. **Update callers:** `lib/__init__.py`, `scripts/make_readme_figure.py`, notebooks 03 and 04, and the old tests.
-8. **Finish:** add `__sklearn_tags__` (`multi_class=False` on `BinaryClassifier`, `allow_nan=True` on LightGBM). Run `parametrize_with_checks` (25 of 55 checks fail today) and fix the rest: sparse input, the "Unknown label type" error via `type_of_target`, the one-sample error message, and `np.ndim` on unusual array types. Then open the PR `refactor: make model classes sklearn-compatible estimators`, delete the merged branches and `feat/challenger_logit`, and merge the Dependabot PRs.
+8. **Finish:** add `__sklearn_tags__` (`multi_class=False` on `BinaryClassifier`, `allow_nan=True` on LightGBM). Run `parametrize_with_checks` (25 of 55 checks fail today) and fix the rest: sparse input, the "Unknown label type" error via `type_of_target`, the one-sample error message, and `np.ndim` on unusual array types. Then delete `tests/test_data/LGBM_baseline_results.xlsx` and the baseline tests in the last commit (the message should say what they proved), delete `lib/model_development_backup.py`, and open the PR `refactor: make model classes sklearn-compatible estimators`. **Squash-merge it**, so the spreadsheet never reaches main's history. delete the merged branches and `feat/challenger_logit`, and merge the Dependabot PRs.
