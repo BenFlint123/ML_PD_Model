@@ -71,6 +71,7 @@ Working notes for the `refactor/sklearn_builders` branch.
 
 Done: Phase 1 (tidy-up), 2a (`StatisticalModel`), 2b (`BinaryClassifier`), 3 (`LightGBMBinaryClassifier` with named hyperparameters, behaviour checked).
 Phase 4 tests are done. Phase 5 (`RegularisedLogitClassifier`: GLM Binomial, `alpha`/`l1_wt`/`penalty_weights`/`maxiter`/`fit_intercept`/`refit`) is done, as of 11 Dec 2026. Tests are split into `tests/conftest.py` (shared data plus the `CLASSIFIERS` registry), `test_classifier_contract.py` (runs every model), `test_lightgbm_classifier.py` and `test_glm_classifier.py`. To add a model, add it to `CLASSIFIERS` and give it its own test file.
+Phase 6 (`ModelRunner`: a dataclass with `from_frames`; `run()` fits a clone and returns the old results keys) is done, as of 11 Dec 2026. `tests/test_model_runner.py` includes a baseline test, and the runner reproduces the old builder to 5.6e-17. The `baseline` fixture is now in `conftest.py`.
 
 Loose ends: the LightGBM docstring (remove the template filler); optional `__init__` type hints; typos in the `BinaryClassifier` docstring.
 

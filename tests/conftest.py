@@ -8,11 +8,15 @@ Shared fixtures:
     make_classifier: a factory parametrised over every classifier in CLASSIFIERS,
         so any test that uses it runs once per model. Add new models to CLASSIFIERS
         to put them through the contract suite in test_classifier_contract.py.
+    baseline: data and predictions saved from the old LightGbmModelBuilder, used to
+        prove the refactor is output-neutral. Remove with the spreadsheet once the
+        refactor is merged.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -28,6 +32,8 @@ from lib.model_development import (
 
 
 ClassifierFactory = Callable[..., BinaryClassifier]
+
+BASELINE_PATH = Path(__file__).parent / "test_data" / "LGBM_baseline_results.xlsx"
 
 # Fast, quiet, deterministic default settings for each concrete classifier.
 CLASSIFIERS: dict[str, tuple[type[BinaryClassifier], dict[str, Any]]] = {
@@ -91,3 +97,11 @@ def make_lgbm() -> ClassifierFactory:
 @pytest.fixture
 def make_glm() -> ClassifierFactory:
     return _factory(*CLASSIFIERS["glm"])
+
+
+@pytest.fixture(scope="session")
+def baseline() -> dict[str, pd.DataFrame]:
+    """Sheets X_/y_/pred_ for train and test, from the old builder (LightGBM
+    defaults, random_state=42). Loaded once per test session."""
+    # Every sheet was written with its index as the first column.
+    return pd.read_excel(BASELINE_PATH, sheet_name=None, index_col=0)

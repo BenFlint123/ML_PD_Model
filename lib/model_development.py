@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Self
 
 import lightgbm as lgbm
@@ -9,7 +9,8 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import statsmodels.api as sm
-from sklearn.base import BaseEstimator, ClassifierMixin
+from sklearn.base import BaseEstimator, ClassifierMixin, clone, is_classifier
+from sklearn.pipeline import Pipeline
 from sklearn.utils import check_consistent_length
 from sklearn.utils.validation import (
     check_is_fitted,
@@ -20,89 +21,123 @@ from sklearn.utils.validation import (
 
 @dataclass
 class ModelRunner:
-    def _init__(
-        self,
-        input_train_data: pd.DataFrame,
-        input_test_data: pd.DataFrame,
-        independent_variables: list,
-        target_variable: str,
-        model_parameters: dict,
-        input_holdout_data: pd.DataFrame | None = None,
-        model: StatisticalModel | None = None,
-        trained_model: StatisticalModel | None = None,
-    ):
-        self.input_train_data = input_train_data
-        self.input_test_data = input_test_data
-        self.input_holdout_data = input_holdout_data
-        self.independent_variables = independent_variables
-        self.target_variable = target_variable
-        self.model_parameters = model_parameters
-        if trained_model is not None:
-            self.trained_model = trained_model
-        elif model is not None:
-            self.model = model
-        else:
-            raise ValueError("Either trained or untrained model must be provided.")
-        self.X_train: pd.DataFrame | None = None
-        self.y_train: np.ndarray | pd.Series | None = None
-        self.X_test: pd.DataFrame | None = None
-        self.y_test: np.ndarray | pd.Series | None = None
-        self.X_holdout: pd.DataFrame | None = None
-        self.y_holdout: np.ndarray | pd.Series | None = None
-        self._build_model()
+    """Fit a model on training data and predict on train, test and (optionally)
+    holdout data, returning everything needed to evaluate and compare models.
+
+    Works with any sklearn-compatible estimator: this project's classifiers, sklearn
+    models, or a Pipeline ending in either. Classifiers are scored with
+    predict_proba(X)[:, 1] (P(classes_[1]), i.e. the PD for a 0/1 default flag);
+    anything else with predict(X).
+
+    The model you pass in is never modified: run() fits a fresh clone each time, so
+    a runner can be run repeatedly and the same model object reused elsewhere.
+
+    Build it from pre-split data with ModelRunner(...), or from full DataFrames
+    with ModelRunner.from_frames(...).
+
+    Attributes:
+        model: unfitted estimator or Pipeline. Set hyperparameters on the model
+            itself, not in fit_params.
+        X_train, y_train, X_test, y_test: modelling data. y is flattened to 1-D.
+        X_holdout, y_holdout: optional out-of-time / holdout sample. Give both or
+            neither.
+        fit_params: extra arguments for fit(), such as sample weights. For a
+            Pipeline, prefix them with the step name (e.g. "model__sample_weight").
+
+    run() returns a dict with keys:
+        "model": the fitted clone.
+        "X_train", "y_train", "pred_train": training data and predictions.
+        "X_test", "y_test", "pred_test": test data and predictions.
+        "X_holdout", "y_holdout", "pred_holdout": only when holdout data is given.
+    """
+
+    model: StatisticalModel | Pipeline | BaseEstimator
+    X_train: pd.DataFrame | npt.NDArray[Any]
+    y_train: pd.Series | npt.NDArray[Any]
+    X_test: pd.DataFrame | npt.NDArray[Any]
+    y_test: pd.Series | npt.NDArray[Any]
+    X_holdout: pd.DataFrame | npt.NDArray[Any] | None = None
+    y_holdout: pd.Series | npt.NDArray[Any] | None = None
+    fit_params: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.y_train = column_or_1d(
+            self.y_train
+        )  # Use sklearn helper to make sure y has right shape
+        check_consistent_length(self.X_train, self.y_train)
+        self.y_test = column_or_1d(
+            self.y_test
+        )  # Use sklearn helper to make sure y has right shape
+        check_consistent_length(self.X_test, self.y_test)
+
+        if (self.X_holdout is None) != (self.y_holdout is None):
+            raise ValueError("Provide both X_holdout and y_holdout, or neither.")
+        if self.y_holdout is not None:
+            self.y_holdout = column_or_1d(self.y_holdout)
+            check_consistent_length(self.X_holdout, self.y_holdout)
 
     @classmethod
-    def from_split_data(
+    def from_frames(
         cls,
-        X_train: pd.DataFrame | None,
-        y_train: np.ndarray | pd.Series | None,
-        X_test: pd.DataFrame | None,
-        y_test: np.ndarray | pd.Series | None,
-        model_parameters: dict,
-        X_holdout: pd.DataFrame | None = None,
-        y_holdout: np.ndarray | pd.Series | None = None,
+        input_train_data: pd.DataFrame,
+        input_test_data: pd.DataFrame,
+        independent_variables: list[str],
+        target_variable: str,
+        model: StatisticalModel | Pipeline | BaseEstimator,
+        fit_params: dict | None = None,
+        input_holdout_data: pd.DataFrame | None = None,
     ) -> Self:
-        instance = cls.__new__(cls)
-        instance.model_parameters = model_parameters
-        instance.trained_model = None
-        instance.X_train = X_train
-        instance.y_train = np.array(y_train).ravel()
-        instance.X_test = X_test
-        instance.y_test = np.array(y_test).ravel()
-        instance.X_holdout = X_holdout
-        instance.y_holdout = None if y_holdout is None else np.array(y_holdout).ravel()
-        instance._build_model()
-        return instance
+        """Build a runner from full DataFrames that contain features and target.
 
-    def split_data_by_independent_and_target_variables(self) -> Self:
-        self.X_train = self.input_train_data[self.independent_variables].copy()
-        self.y_train = np.array(
-            self.input_train_data[[self.target_variable]].copy()
-        ).ravel()
+        Selects independent_variables as X and target_variable as y from each frame.
+        """
+        X_train = input_train_data[independent_variables].copy()
+        y_train = input_train_data[target_variable].to_numpy()
 
-        self.X_test = self.input_test_data[self.independent_variables].copy()
-        self.y_test = np.array(
-            self.input_test_data[[self.target_variable]].copy()
-        ).ravel()
+        X_test = input_test_data[independent_variables].copy()
+        y_test = input_test_data[target_variable].to_numpy()
 
-        if self.input_holdout_data is not None:
-            self.X_holdout = self.input_holdout_data[self.independent_variables].copy()
-            self.y_holdout = np.array(
-                self.input_holdout_data[[self.target_variable]].copy()
-            ).ravel()
-            return self
+        X_holdout = None
+        y_holdout = None
+        if input_holdout_data is not None:
+            X_holdout = input_holdout_data[independent_variables].copy()
+            y_holdout = input_holdout_data[target_variable].to_numpy()
+        return cls(
+            model,
+            X_train,
+            y_train,
+            X_test,
+            y_test,
+            X_holdout,
+            y_holdout,
+            fit_params=fit_params or {},
+        )
 
-        return self
+    def _predict(self, model, X) -> npt.NDArray[Any]:
+        """P(classes_[1]) for classifiers, predict(X) for anything else."""
+        if is_classifier(model):
+            # NB: return full matrix for multiclass classifier.
+            return model.predict_proba(X)[:, 1]
+        return model.predict(X)
 
-    def _build_model(self):
-        self.model(**self.model_parameters)
-        return self
+    def run(self) -> dict[str, Any]:
+        fitted = clone(self.model).fit(self.X_train, self.y_train, **self.fit_params)
+        return_dict = {
+            "model": fitted,
+            "X_train": self.X_train,
+            "y_train": self.y_train,
+            "pred_train": self._predict(fitted, self.X_train),
+            "X_test": self.X_test,
+            "y_test": self.y_test,
+            "pred_test": self._predict(fitted, self.X_test),
+        }
 
-    def _run(self):
-        # train model
-        # predict train set
-        # predict test set
-        pass
+        if self.X_holdout is not None:
+            return_dict["X_holdout"] = self.X_holdout
+            return_dict["y_holdout"] = self.y_holdout
+            return_dict["pred_holdout"] = self._predict(fitted, self.X_holdout)
+
+        return return_dict
 
 
 class StatisticalModel(BaseEstimator, ABC):
@@ -313,9 +348,47 @@ class LightGBMBinaryClassifier(BinaryClassifier):
 
 
 class RegularisedLogitClassifier(BinaryClassifier):
-    """This class implements the Logit function with choice of Lasso, Ridge or Elastic
-    Net regularisation using statsmodels.glm as a backend in a manner consistent with
-    the sklearn estimator contract"""
+    """Logistic regression (statsmodels GLM, Binomial family, logit link) with optional
+    lasso, ridge or elastic net regularisation, wrapped as an sklearn classifier.
+
+    Use it as the interpretable champion: unlike sklearn's LogisticRegression, an
+    unpenalised fit gives standard errors, p-values and a full summary().
+
+    Model:
+        alpha == 0: maximum likelihood via GLM.fit(), with full inference.
+        alpha > 0: GLM.fit_regularized(method="elastic_net") minimising
+            -loglike / n + alpha * sum_j w_j * [(1 - l1_wt) / 2 * b_j**2
+                                                + l1_wt * |b_j|]
+            where w_j comes from penalty_weights (default 1) and the intercept is
+            never penalised. Returns coefficients only, no standard errors.
+
+    alpha is per observation (the log-likelihood is averaged), so useful values do
+    not grow with the training size. With lasso every feature is dropped above
+    alpha_max = max_j |x_j . (y - mean(y))| / n for standardised X; search a
+    log-spaced grid below that. Penalties depend on feature scale, so put a
+    StandardScaler before this step in the Pipeline, and call
+    .set_output(transform="pandas") on it if you use penalty_weights.
+
+    Champion workflow:
+        1. Select variables with alpha > 0 (lasso or elastic net), using
+           penalty_weights={name: 0.0} to force in required variables.
+        2. Get inference on the selected set, either with refit=True or by refitting
+           those columns with alpha=0. Post-selection p-values are optimistic.
+        3. Inspect the fitted backend: model.trained_model_.summary() (or, in a
+           Pipeline, pipe.named_steps["model"].trained_model_.summary()).
+
+    Fitted attributes:
+        trained_model_: the statsmodels results object. GLMResults when alpha == 0
+            or refit=True, RegularizedResults otherwise (.params only).
+        classes_, n_features_in_, feature_names_in_: as for every BinaryClassifier.
+
+    Example:
+        >>> pipe = Pipeline([
+        ...     ("scale", StandardScaler()),
+        ...     ("model", RegularisedLogitClassifier(alpha=0.01, l1_wt=1.0)),
+        ... ]).set_output(transform="pandas")
+        >>> pipe.fit(X_train, y_train).predict_proba(X_test)[:, 1]   # PDs
+    """
 
     def __init__(
         self,
@@ -326,17 +399,22 @@ class RegularisedLogitClassifier(BinaryClassifier):
         fit_intercept: bool = True,
         refit: bool = False,
     ):
-        """stores each argument needed to initialise and fit either unregularised or
-        regularised GLM models (with binomial family and Logit link function)
+        """Store the hyperparameters. Nothing is validated or built until fit().
 
         Args:
-            alpha (float, optional): regularisation strength. alpha = 0 means
-            unregularised, alpha > 0 means elastic net regularisation. Defaults to 0.0.
-            l1_wt (float, optional): Balance between L1 and L2 regularisation. Varies
-            between 0 and 1. 0 is ridge, 1 is Lasso. Defaults to 1.0.
-            penalty_weights (dict | None, optional): Per feature penalty weight. Penalty of 0
-            forces feature into the model, penalty of 1 is standard penalty. Penalty > 1
-            penalises feature more heavily.
+            alpha (float, optional): Overall regularisation strength, >= 0. 0 means
+            unpenalised (full inference); > 0 means elastic net. Per observation, so
+            typical values are about 1e-4 to 1e-1 on standardised features.
+            Defaults to 0.0.
+            l1_wt (float, optional): Mix of the penalty, in [0, 1]. 1 is lasso
+            (selects variables), 0 is ridge (shrinks without zeroing), in between is
+            elastic net. Lower values need a larger alpha to drop features.
+            Defaults to 1.0.
+            penalty_weights (dict[str, float] | None, optional): Per-feature
+            multiplier on alpha, keyed by feature name (so X must be a DataFrame).
+            0 forces the feature in unpenalised, 1 is the normal penalty, > 1
+            penalises it more. Unlisted features get 1. Ignored when alpha == 0.
+            Defaults to None (every feature weighted 1).
             maxiter (int, optional): Maximum optimiser iterations, used by both the
              unpenalised fit (IRLS) and the penalised fit (coordinate descent).
              Defaults to 100.

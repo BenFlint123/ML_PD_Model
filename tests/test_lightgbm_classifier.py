@@ -9,11 +9,8 @@ test against the predictions of the old LightGbmModelBuilder
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import lightgbm as lgbm
 import numpy as np
-import pandas as pd
 import pytest
 from sklearn.model_selection import GridSearchCV
 from sklearn.pipeline import Pipeline
@@ -32,7 +29,6 @@ NAMED_HYPERPARAMETERS = {
     "reg_lambda": 0.5,
 }
 QUIET = {"verbose": -1}
-BASELINE_PATH = Path(__file__).parent / "test_data" / "LGBM_baseline_results.xlsx"
 
 
 # ----------------------------------------------------------------------------
@@ -109,13 +105,7 @@ class TestLightGBMBehaviour:
 # ----------------------------------------------------------------------------
 # Regression test against the old LightGbmModelBuilder
 # ----------------------------------------------------------------------------
-@pytest.fixture(scope="module")
-def baseline() -> dict[str, pd.DataFrame]:
-    """Data and predictions saved from the old builder (LGBMClassifier, seed 42)."""
-    # Every sheet was written with its index as the first column.
-    return pd.read_excel(BASELINE_PATH, sheet_name=None, index_col=0)
-
-
+# The baseline fixture (data + old predictions) lives in conftest.py.
 @pytest.fixture(scope="module")
 def baseline_model(baseline) -> LightGBMBinaryClassifier:
     # The old builder used LightGBM defaults plus random_state=42.
