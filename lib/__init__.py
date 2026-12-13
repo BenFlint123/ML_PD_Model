@@ -1,10 +1,15 @@
 """lib — reusable modelling code for the ML_PD_Model project.
 
 Modules:
-    model_development: ``StatisticalModel`` base classes and model implementations
-        (e.g. ``LightGbmBinaryClassifier``, ``RegularisedLogitClassifier``) sharing a
-        common interface which is compliant to SKLearn pipelines, so challenger models using different backends
-        can be run / compared using a consistent orchestration layer. ``ModelRunner``
-        implements one of these orchestration layers, implementing a consistent way of
-        training on train, test and holdout data.
+    model_development: sklearn-compatible model classes and a runner to compare them.
+        - ``StatisticalModel`` / ``BinaryClassifier``: abstract base classes that fix
+          one contract (fit / predict / predict_proba) across very different
+          backends, so every model works in sklearn Pipelines, cross-validation and
+          grid search.
+        - ``RegularisedLogitClassifier``: statsmodels GLM logistic regression with
+          optional lasso / ridge / elastic net. The interpretable champion.
+        - ``LightGBMBinaryClassifier``: LightGBM challenger.
+        - ``ModelRunner``: fits any estimator or Pipeline on train data and
+          predicts on train, test and an optional hold-out sample, so models are
+          compared on an equal footing.
 """
