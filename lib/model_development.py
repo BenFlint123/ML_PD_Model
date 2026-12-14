@@ -11,7 +11,7 @@ import pandas as pd
 import statsmodels.api as sm
 from sklearn.base import BaseEstimator, ClassifierMixin, clone, is_classifier
 from sklearn.pipeline import Pipeline
-from sklearn.utils import check_consistent_length
+from sklearn.utils import Tags, check_consistent_length
 from sklearn.utils.validation import (
     check_is_fitted,
     column_or_1d,
@@ -229,6 +229,11 @@ class BinaryClassifier(ClassifierMixin, StatisticalModel):
             _predict_backend -> For each row of X, provides P(X == self.classes_[1])
     """
 
+    def __sklearn_tags__(self) -> Tags:
+        tags = super().__sklearn_tags__()
+        tags.classifier_tags.multi_class = False
+        return tags
+
     def fit(
         self,
         X: pd.DataFrame | npt.NDArray[Any],
@@ -315,6 +320,11 @@ class LightGBMBinaryClassifier(BinaryClassifier):
         self.min_child_samples = min_child_samples
         self.reg_lambda = reg_lambda
         self.lgbm_params = lgbm_params
+
+    def __sklearn_tags__(self) -> Tags:
+        tags = super().__sklearn_tags__()
+        tags.input_tags.allow_nan = True
+        return tags
 
     def _get_named_and_extra_params(self):
         params = self.get_params(deep=False)
