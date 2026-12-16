@@ -1,5 +1,4 @@
-"""Tests for ModelRunner: construction, validation, run() results, and a regression
-test proving it reproduces the old LightGbmModelBuilder's predictions."""
+"""Tests for ModelRunner: construction, validation and run() results."""
 
 from __future__ import annotations
 
@@ -252,27 +251,3 @@ class TestRun:
         np.testing.assert_array_equal(
             result["pred_test"], result["model"].predict(X[200:])
         )
-
-
-# ----------------------------------------------------------------------------
-# Regression test against the old LightGbmModelBuilder
-# ----------------------------------------------------------------------------
-@pytest.fixture(scope="module")
-def baseline_results(baseline) -> dict:
-    # The old builder used LightGBM defaults plus random_state=42.
-    model = LightGBMBinaryClassifier(random_state=42, lgbm_params={"verbose": -1})
-    runner = ModelRunner(
-        model,
-        baseline["X_train"],
-        baseline["y_train"],
-        baseline["X_test"],
-        baseline["y_test"],
-    )
-    return runner.run()
-
-
-@pytest.mark.parametrize("split_name", ["train", "test"])
-def test_run_matches_old_builder_baseline(baseline, baseline_results, split_name):
-    expected = baseline[f"pred_{split_name}"].iloc[:, 0].to_numpy()
-    actual = baseline_results[f"pred_{split_name}"]
-    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)

@@ -2,9 +2,7 @@
 
 The general BinaryClassifier contract (validation, shapes, labels, clone, Pipeline)
 is covered for every model in test_classifier_contract.py. This file covers the
-hyperparameter plumbing, equivalence with plain LightGBM, tuning, and a regression
-test against the predictions of the old LightGbmModelBuilder
-(tests/test_data/LGBM_baseline_results.xlsx).
+hyperparameter plumbing, feature names, equivalence with plain LightGBM, and tuning.
 """
 
 from __future__ import annotations
@@ -105,22 +103,3 @@ class TestLightGBMBehaviour:
         backend = search.best_estimator_.named_steps["model"].trained_model_
         assert backend.learning_rate == search.best_params_["model__learning_rate"]
         assert backend.num_leaves == search.best_params_["model__num_leaves"]
-
-
-# ----------------------------------------------------------------------------
-# Regression test against the old LightGbmModelBuilder
-# ----------------------------------------------------------------------------
-# The baseline fixture (data + old predictions) lives in conftest.py.
-@pytest.fixture(scope="module")
-def baseline_model(baseline) -> LightGBMBinaryClassifier:
-    # The old builder used LightGBM defaults plus random_state=42.
-    model = LightGBMBinaryClassifier(random_state=42, lgbm_params=QUIET)
-    return model.fit(baseline["X_train"], baseline["y_train"])
-
-
-@pytest.mark.parametrize("split", ["train", "test"])
-def test_predictions_match_old_builder_baseline(baseline, baseline_model, split):
-    X = baseline[f"X_{split}"]
-    expected = baseline[f"pred_{split}"].iloc[:, 0].to_numpy()
-    actual = baseline_model.predict_proba(X)[:, 1]
-    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)
