@@ -195,6 +195,7 @@ This is the near-term plan. It will be extended as the project develops.
 - [x] sklearn-compatible model classes with a shared `ModelRunner`
 - [x] Unit tests for the model classes and runner
 - [x] Regularised (lasso / ridge / elastic net) logistic regression
+- [ ] Monotonic constraints for LightGBM, set by feature name
 - [ ] Random forest challenger
 - [ ] Hyperparameter tuning (cross-validated) for the challengers
 - [ ] Basic feature selection

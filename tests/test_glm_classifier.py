@@ -19,7 +19,6 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from statsmodels.tools.sm_exceptions import (
     ConvergenceWarning,
-    MissingDataError,
     PerfectSeparationWarning,
 )
 
@@ -89,7 +88,7 @@ class TestHyperparameters:
 
 
 # ----------------------------------------------------------------------------
-# Unpenalised fit (alpha == 0): the interpretable champion
+# Unpenalised fit (alpha == 0): full inference
 # ----------------------------------------------------------------------------
 class TestUnpenalisedFit:
     def test_matches_statsmodels(self, make_glm, X, y):
@@ -106,6 +105,13 @@ class TestUnpenalisedFit:
         assert np.all(np.isfinite(backend.bse)) and np.all(backend.bse > 0)
         assert "coef" in backend.summary().as_text()
 
+    def test_numpy_X_gives_same_fit_as_dataframe(self, make_glm, X, y):
+        # A duplicated intercept only warns when unpenalised, so check the shape too.
+        from_numpy = make_glm().fit(X.to_numpy(), y).trained_model_.params
+        from_frame = make_glm().fit(X, y).trained_model_.params
+        assert len(from_numpy) == X.shape[1] + 1
+        np.testing.assert_allclose(from_numpy, from_frame)
+
     def test_without_intercept(self, make_glm, X, y):
         backend = make_glm(fit_intercept=False).fit(X, y).trained_model_
         assert list(backend.params.index) == list(X.columns)
@@ -115,7 +121,7 @@ class TestUnpenalisedFit:
     def test_missing_X_values_raise(self, make_glm, X, y):
         X_with_nan = X.copy()
         X_with_nan.iloc[0, 0] = np.nan
-        with pytest.raises(MissingDataError):
+        with pytest.raises(ValueError, match="Input X contains NaN"):
             make_glm().fit(X_with_nan, y)
 
     def test_perfect_separation_warns(self, make_glm, X, y):

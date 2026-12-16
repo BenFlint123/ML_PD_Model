@@ -14,6 +14,7 @@ from sklearn.base import clone, is_classifier
 from sklearn.exceptions import NotFittedError
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.utils import get_tags
 
 from lib.model_development import BinaryClassifier, StatisticalModel
 
@@ -26,6 +27,13 @@ def model(make_classifier) -> BinaryClassifier:
 @pytest.fixture
 def fitted_model(model, X, y) -> BinaryClassifier:
     return model.fit(X, y)
+
+
+@pytest.fixture
+def X_with_nan(X) -> pd.DataFrame:
+    X = X.copy()
+    X.iloc[0, 0] = np.nan
+    return X
 
 
 # ----------------------------------------------------------------------------
@@ -80,25 +88,37 @@ class TestFit:
         np.testing.assert_array_equal(model.classes_, [0, 1])
 
     def test_rejects_1d_X(self, model, X, y):
-        with pytest.raises(ValueError, match="2-D"):
+        with pytest.raises(ValueError, match="2-dimensional"):
             model.fit(X["x0"], y)
 
-    @pytest.mark.parametrize(
-        "make_y",
-        [
-            pytest.param(lambda n: np.zeros(n), id="one-class"),
-            pytest.param(lambda n: np.arange(n) % 3, id="three-classes"),
-        ],
-    )
-    def test_rejects_non_binary_target(self, model, X, make_y):
-        with pytest.raises(ValueError, match="2 classes"):
-            model.fit(X, make_y(len(X)))
+    def test_rejects_one_class_y(self, model, X, y):
+        with pytest.raises(ValueError, match="1 class"):
+            model.fit(X, np.zeros(len(X)))
+
+    def test_rejects_multiclass_y(self, model, X, y):
+        with pytest.raises(ValueError, match="multiclass"):
+            model.fit(X, np.arange(len(X)) % 3)
 
     def test_rejects_missing_target_values(self, model, X, y):
         y_with_nan = y.astype(float)
         y_with_nan[0] = np.nan
-        with pytest.raises(ValueError, match="missing values"):
+        with pytest.raises(ValueError, match="Input y contains NaN"):
             model.fit(X, y_with_nan)
+
+    def test_rejects_none_in_string_target(self, model, X, y):
+        # validate_data lets None through in object arrays, so fit must catch it.
+        labels = np.where(y == 1, "default", "good").astype(object)
+        labels[0] = None
+        with pytest.raises(ValueError, match="missing values"):
+            model.fit(X, labels)
+
+    def test_nan_in_X_follows_allow_nan_tag(self, model, X_with_nan, y):
+        if get_tags(model).input_tags.allow_nan:
+            model.fit(X_with_nan, y)
+            assert hasattr(model, "trained_model_")
+        else:
+            with pytest.raises(ValueError, match="Input X contains NaN"):
+                model.fit(X_with_nan, y)
 
     def test_rejects_X_y_length_mismatch(self, model, X, y):
         with pytest.raises(ValueError, match="inconsistent numbers of samples"):
@@ -155,7 +175,7 @@ class TestPredict:
         assert model.predict_proba(X.to_numpy()).shape == (len(X), 2)
 
     def test_rejects_1d_X(self, fitted_model, X):
-        with pytest.raises(ValueError, match="2-D"):
+        with pytest.raises(ValueError, match="2-dimensional"):
             fitted_model.predict_proba(X["x0"])
 
     def test_rejects_wrong_number_of_columns(self, model, X, y):
@@ -175,6 +195,18 @@ class TestPredict:
     def test_rejects_columns_not_seen_in_fit(self, fitted_model, X, change_columns):
         with pytest.raises(ValueError, match="feature names"):
             fitted_model.predict_proba(change_columns(X))
+
+    @pytest.mark.parametrize("method", ["predict", "predict_proba"])
+    def test_nan_in_X_follows_allow_nan_tag(self, fitted_model, X_with_nan, method):
+        # A model that can't handle NaN must raise, not return NaN probabilities.
+        predict = getattr(fitted_model, method)
+        if get_tags(fitted_model).input_tags.allow_nan:
+            predictions = predict(X_with_nan)
+            assert len(predictions) == len(X_with_nan)
+            assert not np.isnan(predictions).any()
+        else:
+            with pytest.raises(ValueError, match="Input X contains NaN"):
+                predict(X_with_nan)
 
 
 # ----------------------------------------------------------------------------

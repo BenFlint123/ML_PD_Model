@@ -73,6 +73,11 @@ class TestHyperparameters:
         model = make_lgbm().fit(X, y)
         assert isinstance(model.trained_model_, lgbm.LGBMClassifier)
 
+    def test_backend_keeps_feature_names(self, make_lgbm, X, y):
+        # Otherwise importance plots show Column_0, Column_1, ...
+        model = make_lgbm().fit(X, y)
+        assert model.trained_model_.feature_name_ == list(X.columns)
+
 
 # ----------------------------------------------------------------------------
 # Equivalence and tuning

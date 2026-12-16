@@ -7,8 +7,9 @@ Modules:
           backends, so every model works in sklearn Pipelines, cross-validation and
           grid search.
         - ``RegularisedLogitClassifier``: statsmodels GLM logistic regression with
-          optional lasso / ridge / elastic net. The interpretable champion.
-        - ``LightGBMBinaryClassifier``: LightGBM challenger.
+          optional lasso / ridge / elastic net. Gives coefficients and, when
+          unpenalised, standard errors and p-values.
+        - ``LightGBMBinaryClassifier``: LightGBM gradient boosted trees.
         - ``ModelRunner``: fits any estimator or Pipeline on train data and
           predicts on train, test and an optional hold-out sample, so models are
           compared on an equal footing.

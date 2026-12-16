@@ -43,11 +43,22 @@ Working notes for the `refactor/sklearn_builders` branch.
 **Class hierarchy (decided Dec 2026).**
 - Keep `StatisticalModel(BaseEstimator, ABC)`, because a multiclass classifier and a regressor are planned follow-ups. It holds only what is true for every model type:
   - abstract `fit(X, y, **fit_kwargs) -> Self` and `predict(X)`
-  - a concrete `_check_X(X, reset)`: rejects X that isn't 2-D, runs `validate_data(..., skip_check_array=True)`, and runs `check_is_fitted` first when `reset=False`.
-- `BinaryClassifier(ClassifierMixin, StatisticalModel)` owns the concrete `fit`, `predict` and `predict_proba`, `classes_`, and the abstract hooks `_fit_backend` and `_predict_backend` (1-D P(`classes_[1]`)). `predict` calls `predict_proba`.
+  - concrete `_check_X(X, reset)` and `_check_X_y(X, y, reset)`: run sklearn's full `validate_data`, and `check_is_fitted` first when `reset=False` (see "Input validation and conversion").
+- `BinaryClassifier(ClassifierMixin, StatisticalModel)` owns the concrete `fit`, `predict` and `predict_proba`, `classes_`, the abstract hooks `_fit_backend` and `_predict_backend` (1-D P(`classes_[1]`)), and the optional hook `_prepare_X_for_backend`. `predict` calls `predict_proba`.
 - The type mixin (`ClassifierMixin` / `RegressorMixin`) goes on the subclass, before `StatisticalModel`. It sets the sklearn tags: stratified CV, `score`, scorers and meta-estimator checks all depend on it.
 - Don't build an intermediate `Classifier` layer or a template `fit` yet. Move shared code up when the regressor or multiclass model exists.
 - An abstract class can only check that methods exist. Fitted attributes such as `classes_` are verified by `parametrize_with_checks`.
+
+**Input validation and conversion (decided 16 Dec 2026, replacing "X stays a DataFrame").**
+- The flow is: user's `X` → `_check_X` / `_check_X_y` → NumPy array → `_prepare_X_for_backend` → backend → 1-D probabilities.
+- Validation uses `validate_data` in full, as sklearn recommends. The earlier version passed `skip_check_array=True` to keep `X` as a DataFrame, which turned off most of the checks and meant rebuilding them by hand.
+- Validation settings come from the model's tags: `allow_nan` is `True` for LightGBM and `False` for the GLM. The tags test states the expected values, because everything else reads the tags and wouldn't notice a wrong one.
+- `_prepare_X_for_backend` returns `X` unchanged by default. LightGBM overrides it to restore the feature names. The GLM restores the names and adds the constant (this replaced `_design`). PyTorch would return a tensor.
+- The base class calls the hook in both `fit` and `predict_proba`, so `X` can't be converted differently in each. Backends must not call it again: doing so gave the GLM two intercepts with NumPy input. It must not learn anything from `X`; scaling belongs in a Pipeline step.
+- There is no equivalent hook for `y`. `fit` encodes it as 0/1 for every model, which is what makes column 1 mean P(`classes_[1]`).
+- `fit` rejects targets that `type_of_target` doesn't call binary, then checks for exactly two classes, because it also calls a single-class `y` binary. 0/1 values with `object` dtype are rejected: use `y.astype(int)`.
+- Sparse input isn't supported, because the data is small and dense. In a Pipeline, use `OneHotEncoder(sparse_output=False).set_output(transform="pandas")`.
+- pandas `category` columns no longer reach LightGBM as categoricals. One-hot encode them, or pass `categorical_feature=` to `fit`.
 
 **Constructor rule, revised (Dec 2026).**
 - Every backend takes **named hyperparameters**, which keeps the tuning paths the same across backends (`model__learning_rate`, `model__alpha`). The `estimator=` pattern is dropped.
@@ -55,7 +66,7 @@ Working notes for the `refactor/sklearn_builders` branch.
 - `_fit_backend` builds the backend from `self.get_params(deep=False)`: pop `lgbm_params`, drop the `None`s, raise on keys that are set both ways, then `LGBMClassifier(**named, **extra)`. This only works if every other constructor argument has exactly the same name as the `LGBMClassifier` argument.
 - Keys inside `lgbm_params` can't be tuned individually. To tune one, promote it to a named argument.
 - statsmodels (decided 10 Dec 2026, after briefly choosing `sm.Logit`): **`sm.GLM(family=Binomial())`** with `alpha=0.0`, `l1_wt=1.0` and `fit_intercept=True`.
-  - `_design` uses `sm.add_constant(..., has_constant="add")`. Pass `missing="raise"`.
+  - `_prepare_X_for_backend` uses `sm.add_constant(..., has_constant="add")`. Pass `missing="raise"`.
   - `alpha == 0` uses `.fit()`, which gives full inference and the same estimates as `sm.Logit`. Otherwise `.fit_regularized(method="elastic_net", alpha=penalty, L1_wt=l1_wt)`, with a penalty vector of 0 on the constant. That gives coefficients only.
   - GLM's `alpha` is per observation (mean log-likelihood), so grids look like `[1e-4, 1e-3, 1e-2]` and don't scale with n.
   - Workflow for the champion: use L1 or elastic net to choose variables, then refit the chosen variables with `alpha=0` for valid inference. p-values computed after L1 selection are over-optimistic anyway.
@@ -64,14 +75,15 @@ Working notes for the `refactor/sklearn_builders` branch.
     - Don't pass `penalty=` to sklearn; it's deprecated from 1.8. Use `C=np.inf` for no penalty.
     - With a huge lasso penalty, `const` equals logit(mean y).
     - Perfect separation gives a `PerfectSeparationWarning`, not an error.
-    - `missing="raise"` raises `MissingDataError`.
+    - `missing="raise"` raises `MissingDataError`. This is now only a backstop: `validate_data` rejects NaN first, with a `ValueError`.
   - Why not sklearn `LogisticRegression` as the champion: it has no standard errors or p-values, and its default is an L2 penalty (`C=1.0`). It's fine as an extra challenger with no wrapper needed, so `ModelRunner` should accept any sklearn classifier.
 
-## Progress and remaining work (as of 9 Dec 2026)
+## Progress and remaining work (as of 16 Dec 2026)
 
 Done: Phase 1 (tidy-up), 2a (`StatisticalModel`), 2b (`BinaryClassifier`), 3 (`LightGBMBinaryClassifier` with named hyperparameters, behaviour checked).
 Phase 4 tests are done. Phase 5 (`RegularisedLogitClassifier`: GLM Binomial, `alpha`/`l1_wt`/`penalty_weights`/`maxiter`/`fit_intercept`/`refit`) is done, as of 11 Dec 2026. Tests are split into `tests/conftest.py` (shared data plus the `CLASSIFIERS` registry), `test_classifier_contract.py` (runs every model), `test_lightgbm_classifier.py` and `test_glm_classifier.py`. To add a model, add it to `CLASSIFIERS` and give it its own test file.
 Phase 6 (`ModelRunner`: a dataclass with `from_frames`; `run()` fits a clone and returns the old results keys) is done, as of 11 Dec 2026. `tests/test_model_runner.py` includes a baseline test, and the runner reproduces the old builder to 5.6e-17. The `baseline` fixture is now in `conftest.py`.
+Phase 7 (callers, notebooks and README updated, old code deleted) is done. Phase 8 is in progress.
 
 Loose ends: the LightGBM docstring (remove the template filler); optional `__init__` type hints; typos in the `BinaryClassifier` docstring.
 
@@ -81,7 +93,37 @@ Loose ends: the LightGBM docstring (remove the template filler); optional `__ini
    - `predict_proba` shape (n, 2) with rows summing to 1; string labels come back from `predict`
    - `get_params`, `clone`, and `set_params` / `GridSearchCV` inside a Pipeline; `lgbm_params` unchanged after fit
    - matches the old baseline with `random_state=42`
-5. **`RegularisedLogitClassifier`** (statsmodels is already added). Use `sm.GLM(family=Binomial())` with `alpha`, `l1_wt` and `fit_intercept`; a `_design` helper using `has_constant="add"`; a penalty vector with 0 for the constant; `.fit()` when `alpha == 0`, otherwise `fit_regularized(method="elastic_net", L1_wt=l1_wt)`; `missing="raise"`; wrap predictions in `np.asarray`. Add tests, including one with a perfectly separating feature.
+5. **`RegularisedLogitClassifier`** (statsmodels is already added). Use `sm.GLM(family=Binomial())` with `alpha`, `l1_wt` and `fit_intercept`; a `_design` helper using `has_constant="add"` (now `_prepare_X_for_backend`); a penalty vector with 0 for the constant; `.fit()` when `alpha == 0`, otherwise `fit_regularized(method="elastic_net", L1_wt=l1_wt)`; `missing="raise"`; wrap predictions in `np.asarray`. Add tests, including one with a perfectly separating feature.
 6. **`ModelRunner` rewrite:** a dataclass, a `from_frames` constructor, and `run()` that clones, fits and returns the same results-dict keys as the old builder. Type-hint the model as `StatisticalModel | Pipeline`. **Add a baseline test: `ModelRunner` on the baseline data must reproduce `pred_train` and `pred_test` (to 1e-12).**
 7. **Update callers:** `lib/__init__.py`, `scripts/make_readme_figure.py`, notebooks 03 and 04, and the old tests.
-8. **Finish:** add `__sklearn_tags__` (`multi_class=False` on `BinaryClassifier`, `allow_nan=True` on LightGBM) — done 14 Dec 2026, with `-> Tags` hints. Next, write `tests/test_sklearn_compatibility.py`: a tags test (every classifier has `classifier_tags.multi_class == False`; LightGBM has `input_tags.allow_nan == True`, the GLM `False`) alongside the `parametrize_with_checks` test. Run `parametrize_with_checks` (25 of 55 checks fail today) and fix the rest: sparse input, the "Unknown label type" error via `type_of_target`, the one-sample error message, and `np.ndim` on unusual array types. Then delete `tests/test_data/LGBM_baseline_results.xlsx` and the baseline tests in the last commit (the message should say what they proved), delete `lib/model_development_backup.py`, and open the PR `refactor: make model classes sklearn-compatible estimators`. **Squash-merge it**, so the spreadsheet never reaches main's history. delete the merged branches and `feat/challenger_logit`, and merge the Dependabot PRs.
+8. **Finish:**
+   - Done (16 Dec 2026): `__sklearn_tags__`, `tests/test_sklearn_compatibility.py` (a tags test plus `parametrize_with_checks`), and every sklearn check that runs passes. The only skips are `check_array_api_input`, which needs `SCIPY_ARRAY_API` set. `lib/model_development_backup.py` is deleted.
+   - Next: delete `tests/test_data/LGBM_baseline_results.xlsx`, the `baseline` fixture and the baseline tests in the last commit (the message should say what they proved).
+   - Open the PR `refactor: make model classes sklearn-compatible estimators`. **Squash-merge it**, so the spreadsheet never reaches main's history.
+   - Delete the merged branches and `feat/challenger_logit`, and merge the Dependabot PRs.
+
+## Next feature: monotone constraints by name (LightGBM)
+
+**Why.** A PD model should move in the direction credit judgement expects, e.g. PD shouldn't fall as months in arrears rise. Unconstrained trees can break that in places, which is hard to defend to a reviewer. LightGBM can enforce it, but takes a list in column order, which is easy to get wrong without noticing. Matching by name avoids that, as `penalty_weights` does for the GLM.
+
+**Interface.** A named constructor argument on `LightGBMBinaryClassifier`:
+
+`monotone_constraints: dict[str, int] | None = None`, e.g. `{"PAY_0": 1, "LIMIT_BAL": -1}`
+
+- `1`: PD can't fall as the feature rises. `-1`: PD can't rise. Features not listed get 0 (no constraint).
+- The direction is for P(`classes_[1]`), so it depends on default being the class that sorts last.
+- Keep LightGBM's own name, so that setting it here and in `lgbm_params` is caught by the existing clash check.
+
+**Steps.**
+1. Add the argument, and only store it in `__init__`.
+2. Add `_validate_monotone_constraints`, modelled on `_validate_penalty_weights`: X must have feature names, every name must have been seen in `fit`, and every value must be -1, 0 or 1.
+3. In `_fit_backend`, convert the dict to a list in `feature_names_in_` order before building `LGBMClassifier`. Never change the user's dict.
+4. Reject a constraint on any feature listed in `categorical_feature`. LightGBM can't do it, and in 4.7 it crashes the whole Python process instead of raising an error.
+
+**Tests.**
+- Each validation error, and the dict unchanged after `fit`.
+- The backend receives the right list, including when the DataFrame's columns are in a different order.
+- Behaviour: on data with a non-monotone effect, an unconstrained fit breaks the direction and a constrained fit doesn't, for both 1 and -1.
+- `clone`, and tuning through `GridSearchCV` (`model__monotone_constraints`).
+
+**Afterwards.** Compare AUC and log loss with and without constraints in notebook 04. A small loss is normal, and a large one suggests a direction is wrong or the data disagrees with it.

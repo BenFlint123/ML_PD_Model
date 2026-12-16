@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Self
+from typing import Any, Self, override
 
 import lightgbm as lgbm
 import numpy as np
@@ -12,11 +12,15 @@ import statsmodels.api as sm
 from sklearn.base import BaseEstimator, ClassifierMixin, clone, is_classifier
 from sklearn.pipeline import Pipeline
 from sklearn.utils import Tags, check_consistent_length
+from sklearn.utils.multiclass import type_of_target
 from sklearn.utils.validation import (
     check_is_fitted,
     column_or_1d,
     validate_data,
 )
+
+
+type FeatureMatrix = pd.DataFrame | npt.NDArray[Any]
 
 
 @dataclass
@@ -43,6 +47,8 @@ class ModelRunner:
             neither.
         fit_params: extra arguments for fit(), such as sample weights. For a
             Pipeline, prefix them with the step name (e.g. "model__sample_weight").
+            SKlearn pipelines split at the double underscore so only sample_weigth would
+            be passed as a fit param to the model.
 
     run() returns a dict with keys:
         "model": the fitted clone.
@@ -52,11 +58,11 @@ class ModelRunner:
     """
 
     model: StatisticalModel | Pipeline | BaseEstimator
-    X_train: pd.DataFrame | npt.NDArray[Any]
+    X_train: FeatureMatrix
     y_train: pd.Series | npt.NDArray[Any]
-    X_test: pd.DataFrame | npt.NDArray[Any]
+    X_test: FeatureMatrix
     y_test: pd.Series | npt.NDArray[Any]
-    X_holdout: pd.DataFrame | npt.NDArray[Any] | None = None
+    X_holdout: FeatureMatrix | None = None
     y_holdout: pd.Series | npt.NDArray[Any] | None = None
     fit_params: dict = field(default_factory=dict)
 
@@ -121,6 +127,7 @@ class ModelRunner:
         return model.predict(X)
 
     def run(self) -> dict[str, Any]:
+        """fit a clone of the model and return the results dict."""
         fitted = clone(self.model).fit(self.X_train, self.y_train, **self.fit_params)
         return_dict = {
             "model": fitted,
@@ -150,10 +157,9 @@ class StatisticalModel(BaseEstimator, ABC):
        - fitted attributes should end in _ (e.g., n_features_in_, feature_names_in_)
        - constructors should perform no function other than storing their arguments
        - subclasses should add the appropriate mixin class (e.g., ClassifierMixin or
-       RegressorMixin)
-       before StatisticalModel
+       RegressorMixin) before StatisticalModel
 
-    Fitted attributes (silently set by _check_X with reset=True):
+    Fitted attributes (set in fit by _check_X / _check_X_y with reset=True):
         n_features_in_: number of columns in X at fit time.
         feature_names_in_: column names of X at fit time. Only set when X is a DataFrame.
     """
@@ -164,7 +170,7 @@ class StatisticalModel(BaseEstimator, ABC):
     @abstractmethod
     def fit(
         self,
-        X: pd.DataFrame | npt.NDArray[Any],
+        X: FeatureMatrix,
         y: pd.Series | npt.NDArray[Any],
         **fit_kwargs,
     ) -> Self:
@@ -173,36 +179,92 @@ class StatisticalModel(BaseEstimator, ABC):
         ...
 
     @abstractmethod
-    def predict(self, X: pd.DataFrame | npt.NDArray[Any]) -> npt.NDArray[Any]:
+    def predict(self, X: FeatureMatrix) -> npt.NDArray[Any]:
         """Predictions for each row of X shape (n_samples,)."""
         ...
 
     def _check_X(
-        self, X: pd.DataFrame | npt.NDArray[Any], *, reset: bool
-    ) -> pd.DataFrame | npt.NDArray[Any]:
-        """checks that the X feature matrix is compatible with SKLearn model / pipeline.
+        self,
+        X: FeatureMatrix,
+        *,
+        reset: bool,
+    ) -> npt.NDArray[Any]:
+        """Validate X for prediction or fitting, following sklearn's conventions.
+
+        Whether missing values are accepted depends on the model's sklearn tags.
 
         Args:
-            X (pd.DataFrame | npt.NDArray[Any]): feature matrix (n_samples, n_features)
-            reset (bool): True if attributes n_features_in_ and feature_names_in_ should
-            be overridden. When False, it checks model is fitted and that X matches the
+            X (FeatureMatrix): feature matrix (n_samples, n_features)
+            reset (bool): True (fit) records n_features_in_ and feature_names_in_.
+            False (predict) checks that the model is fitted and that X matches the
             columns seen in fit.
 
         Raises:
-            ValueError: If X is not 2-dimensional.
+            NotFittedError: If reset is False and the model has not been fitted.
+            ValueError: If X is not 2-dimensional, contains values the model can't
+            handle, or doesn't match the columns seen in fit.
 
         Returns:
-            pd.DataFrame | npt.NDArray[Any]: validated X object
+            npt.NDArray[Any]: validated X. Column names are not kept on the array; use
+            feature_names_in_.
         """
+        # Get tags to pass as validation kwargs
+        input_tags = self.__sklearn_tags__().input_tags
+
+        # Need to check if fitted when running predict methods. Not necessary for fit
         if not reset:
             check_is_fitted(self)
-        if np.ndim(X) != 2:
-            raise ValueError(
-                f"Provided X does not have correct dimensions, X should be a 2-D matrix"
-                f" of shape (n_samples, n_features). Got dimensions: {np.ndim(X)}-D. "
-                f"For a single feature use df[['col']] rather than df['col']."
-            )
-        return validate_data(self, X, reset=reset, skip_check_array=True)
+
+        return validate_data(
+            self,
+            X,
+            reset=reset,
+            accept_sparse=input_tags.sparse,
+            ensure_all_finite=not input_tags.allow_nan,
+        )
+
+    def _check_X_y(
+        self,
+        X: FeatureMatrix,
+        y: pd.Series | npt.NDArray[Any],
+        *,
+        reset: bool,
+    ) -> tuple[npt.NDArray[Any], npt.NDArray[Any]]:
+        """Validate X and y together, following sklearn's conventions.
+
+        Does the same checks on X as _check_X, and also checks y against it.
+
+        Args:
+            X (FeatureMatrix): feature matrix (n_samples, n_features)
+            y (pd.Series | npt.NDArray[Any]): target, one value per row of X. A single
+            column is flattened to 1-D.
+            reset (bool): True (fit) records n_features_in_ and feature_names_in_.
+            False checks that the model is fitted and that X matches the columns seen
+            in fit.
+
+        Raises:
+            NotFittedError: If reset is False and the model has not been fitted.
+            ValueError: If X fails the checks in _check_X, y is not 1-dimensional or
+            contains NaN, or X and y have different lengths.
+
+        Returns:
+            tuple[npt.NDArray[Any], npt.NDArray[Any]]: validated X and 1-D y
+        """
+        # Get tags to pass as validation kwargs
+        input_tags = self.__sklearn_tags__().input_tags
+
+        # Need to check if fitted when running predict methods. Not necessary for fit
+        if not reset:
+            check_is_fitted(self)
+
+        return validate_data(
+            self,
+            X,
+            y,
+            reset=reset,
+            accept_sparse=input_tags.sparse,
+            ensure_all_finite=not input_tags.allow_nan,
+        )
 
 
 class BinaryClassifier(ClassifierMixin, StatisticalModel):
@@ -215,7 +277,8 @@ class BinaryClassifier(ClassifierMixin, StatisticalModel):
         Methods:
             fit -> to train the model on X and y training sets
             predict -> given a set of dependent variables X, predicts classification
-            using a 0.5 cutoff.
+            using a 0.5 cutoff. To vary cutoff, use sklearn FixedThresholdClassifier or
+             TunedThresholdClassifier object.
             predict_proba -> given a set of dependent variables X, provides probability
             of being in either class
         Methods inherited from base / mixin classes:
@@ -226,7 +289,10 @@ class BinaryClassifier(ClassifierMixin, StatisticalModel):
             typically this is accuracy. Can inherit this from the classifier base class.
         Abstract methods:
             _fit_backend -> returns a fitted instance of the chosen estimator
-            _predict_backend -> For each row of X, provides P(X == self.classes_[1])
+            _predict_backend -> For each row of X, provides P(y == self.classes_[1])
+        Optional hooks:
+            _prepare_X_for_backend -> converts validated X to the format the backend
+            needs. Used by both fit and predict_proba. Returns X unchanged by default.
     """
 
     def __sklearn_tags__(self) -> Tags:
@@ -236,35 +302,55 @@ class BinaryClassifier(ClassifierMixin, StatisticalModel):
 
     def fit(
         self,
-        X: pd.DataFrame | npt.NDArray[Any],
+        X: FeatureMatrix,
         y: pd.Series | npt.NDArray[Any],
         **fit_kwargs,
     ) -> Self:
-        # Standardise y as a 1 dimensional np array of binary labels
-        y = column_or_1d(y)  # Use sklearn helper to check y has right shape
-        check_consistent_length(X, y)
+        # Validate X and y and convert them to arrays, following sklearn's API.
+        # NB: this also sets self.n_features_in_ and self.feature_names_in_.
+        # If the backend needs X in a different format, override
+        # _prepare_X_for_backend.
+        X, y = self._check_X_y(X, y, reset=True)
+
         if pd.isna(y).any():
             raise ValueError(
                 "Binary classifier target contains missing values. "
                 "Remove unlabelled rows before fitting."
             )
+        # raise_unknown=True makes sklearn raise if it can't tell what type y is, e.g.
+        # numbers stored with 'object' dtype.
+        y_type: str = type_of_target(y, input_name="y", raise_unknown=True)
+        if y_type != "binary":
+            raise ValueError(
+                f"Given classifier target has type: {y_type}. "
+                f"Only binary classification is supported."
+            )
         # NB: Keep self.classes_ name to stay consistent with sklearn model API
         self.classes_, y = np.unique(y, return_inverse=True)
         if len(self.classes_) != 2:
-            raise ValueError("Binary classifier target does not contain 2 classes.")
-        # Standardise X
-        # This is a helper function provided by sklearn for users to ensure inputs are
-        # compliant with their API. NB: this sets self.n_features_in_ and
-        # self.feature_names_in_ silently
-        X = self._check_X(X, reset=True)
+            raise ValueError(
+                "Given classifier target contains only 1 class. Expected 2 classes."
+            )
 
+        X = self._prepare_X_for_backend(X)
         self.trained_model_ = self._fit_backend(X, y, **fit_kwargs)
         return self
+
+    def _prepare_X_for_backend(self, X: npt.NDArray[Any]) -> FeatureMatrix:
+        """Convert the sklearn compatible X to the format required by the backend
+
+        Note:
+            This default version defined in the base class leaves X unchanged as a
+            2-dimensional numpy array. This should be overridden by child classes if
+            their fit or predict backends require X in a different format (e.g., with
+            feature names, with an intercept column, as a tensor, etc.).
+        """
+        return X
 
     @abstractmethod
     def _fit_backend(
         self,
-        X: pd.DataFrame | npt.NDArray[Any],
+        X: FeatureMatrix,
         y: npt.NDArray[np.intp],
         **fit_kwargs: Any,
     ) -> Any:
@@ -274,29 +360,53 @@ class BinaryClassifier(ClassifierMixin, StatisticalModel):
         """
         ...
 
-    def predict_proba(
-        self, X: pd.DataFrame | npt.NDArray[Any]
-    ) -> npt.NDArray[np.float64]:
+    def predict_proba(self, X: FeatureMatrix) -> npt.NDArray[np.float64]:
         """Class probabilities, shape (n_samples, 2), columns ordered as self.classes_."""
         X = self._check_X(X, reset=False)
+        X = self._prepare_X_for_backend(X)
         p = self._predict_backend(X)
         return np.column_stack([1 - p, p])
 
-    def predict(self, X: pd.DataFrame | npt.NDArray[Any]) -> npt.NDArray[Any]:
+    def predict(self, X: FeatureMatrix) -> npt.NDArray[Any]:
+        """Assigns rows of X to a class using class probabilities and a 0.5 cutoff."""
         proba = self.predict_proba(X)
         return self.classes_[(proba[:, 1] >= 0.5).astype(int)]
 
     @abstractmethod
-    def _predict_backend(
-        self, X: pd.DataFrame | npt.NDArray[Any]
-    ) -> npt.NDArray[np.float64]:
-        """P(x == self.classes_[1]) for each row of X, shape (n_samples,)."""
+    def _predict_backend(self, X: FeatureMatrix) -> npt.NDArray[np.float64]:
+        """P(y == self.classes_[1]) for each row of X, shape (n_samples,)."""
         ...
 
 
 class LightGBMBinaryClassifier(BinaryClassifier):
-    """This class implements the LightGBMClassifier backend for an SKLearn consistent
-    binary classifier model.
+    """Gradient boosted trees (LightGBM's LGBMClassifier), wrapped as an sklearn
+    classifier.
+
+    Picks up non-linear effects and interactions without feature engineering, but gives
+    no coefficients or p-values. Features don't need scaling, and missing values in X
+    are handled natively.
+
+    Hyperparameters:
+        The ones most often tuned are named arguments. Any other LGBMClassifier
+        argument goes in lgbm_params. Entries in lgbm_params can't be tuned one by one
+        in a grid search; to tune one, make it a named argument.
+
+    Extra arguments to fit() are passed to LGBMClassifier.fit(), e.g. sample_weight,
+    eval_set or categorical_feature. They are passed as they are: the y in eval_set is
+    not encoded, so it must already be 0/1. X is converted to a numeric array first, so
+    pandas category columns are only treated as categorical if they are numeric and
+    listed in categorical_feature.
+
+    Fitted attributes:
+        trained_model_: the fitted LGBMClassifier, e.g. for feature_importances_ or
+            lightgbm.plot_importance(model.trained_model_).
+        classes_, n_features_in_, feature_names_in_: as for every BinaryClassifier.
+
+    Example:
+        >>> model = LightGBMBinaryClassifier(
+        ...     learning_rate=0.05, random_state=42, lgbm_params={"verbose": -1}
+        ... )
+        >>> model.fit(X_train, y_train).predict_proba(X_test)[:, 1]   # PDs
     """
 
     trained_model_: lgbm.LGBMClassifier
@@ -312,6 +422,26 @@ class LightGBMBinaryClassifier(BinaryClassifier):
         reg_lambda: float | None = None,
         lgbm_params: dict | None = None,
     ):
+        """Store the hyperparameters. Nothing is validated or built until fit().
+
+        None means "use LightGBM's default", shown in brackets (as of LightGBM 4.7).
+
+        Args:
+            num_leaves (int | None, optional): Maximum leaves per tree, the main
+            control on model complexity. (31)
+            max_depth (int | None, optional): Maximum tree depth; -1 is no limit. (-1)
+            learning_rate (float | None, optional): How much each tree contributes.
+            Lower values usually need more trees. (0.1)
+            n_estimators (int | None, optional): Number of trees. (100)
+            random_state (int | None, optional): Seed. Set it for reproducible results
+            when sampling rows or features.
+            min_child_samples (int | None, optional): Minimum rows per leaf. Raise it
+            to reduce overfitting, especially when defaults are rare. (20)
+            reg_lambda (float | None, optional): L2 penalty on the leaf values. (0.0)
+            lgbm_params (dict | None, optional): Any other LGBMClassifier arguments,
+            e.g. {"subsample": 0.8, "subsample_freq": 1}. Setting an argument both here
+            and by name raises an error in fit().
+        """
         self.num_leaves = num_leaves
         self.max_depth = max_depth
         self.learning_rate = learning_rate
@@ -326,9 +456,23 @@ class LightGBMBinaryClassifier(BinaryClassifier):
         tags.input_tags.allow_nan = True
         return tags
 
-    def _get_named_and_extra_params(self):
+    def _get_named_and_extra_params(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Return the named hyperparameters that were set, and lgbm_params.
+
+        Note: Some arguments are explicitly named in the constructor to allow
+        hyperparameter tuning. Only named arguments can be tuned. Didn't want to name
+        all possible backend arguments when not all will be tuned, hence use of the
+        lgbm_params dict.
+
+        Relies on every constructor argument except lgbm_params having the same name
+        as the LGBMClassifier argument it sets.
+
+        Raises:
+            ValueError: if a hyperparameter is set both by name and in lgbm_params.
+        """
         params = self.get_params(deep=False)
         extra = params.pop("lgbm_params") or {}
+        # Leave out unset arguments so that LightGBM applies its own defaults
         named = {k: v for k, v in params.items() if v is not None}
 
         clash = named.keys() & extra.keys()
@@ -341,7 +485,7 @@ class LightGBMBinaryClassifier(BinaryClassifier):
 
     def _fit_backend(
         self,
-        X: pd.DataFrame | npt.NDArray[Any],
+        X: FeatureMatrix,
         y: npt.NDArray[np.intp],
         **fit_kwargs,
     ) -> lgbm.LGBMClassifier:
@@ -352,17 +496,27 @@ class LightGBMBinaryClassifier(BinaryClassifier):
 
     def _predict_backend(
         self,
-        X: pd.DataFrame | npt.NDArray[Any],
+        X: FeatureMatrix,
     ) -> npt.NDArray[np.float64]:
         return self.trained_model_.predict_proba(X)[:, 1]
+
+    @override
+    def _prepare_X_for_backend(self, X: npt.NDArray[Any]) -> FeatureMatrix:
+        """Restore the column names, so that LightGBM's importances and plots use them.
+
+        Without names (NumPy input to fit), X is returned unchanged.
+        """
+        if hasattr(self, "feature_names_in_"):
+            return pd.DataFrame(X, columns=self.feature_names_in_)
+        return X
 
 
 class RegularisedLogitClassifier(BinaryClassifier):
     """Logistic regression (statsmodels GLM, Binomial family, logit link) with optional
     lasso, ridge or elastic net regularisation, wrapped as an sklearn classifier.
 
-    Use it as the interpretable champion: unlike sklearn's LogisticRegression, an
-    unpenalised fit gives standard errors, p-values and a full summary().
+    Interpretable: unlike sklearn's LogisticRegression, an unpenalised fit gives
+    standard errors, p-values and a full summary().
 
     Model:
         alpha == 0: maximum likelihood via GLM.fit(), with full inference.
@@ -379,7 +533,7 @@ class RegularisedLogitClassifier(BinaryClassifier):
     StandardScaler before this step in the Pipeline, and call
     .set_output(transform="pandas") on it if you use penalty_weights.
 
-    Champion workflow:
+    Variable selection workflow:
         1. Select variables with alpha > 0 (lasso or elastic net), using
            penalty_weights={name: 0.0} to force in required variables.
         2. Get inference on the selected set, either with refit=True or by refitting
@@ -444,17 +598,10 @@ class RegularisedLogitClassifier(BinaryClassifier):
         self.maxiter = maxiter
         self.refit = refit
 
-    def _design(self, X: pd.DataFrame | npt.NDArray[Any]):
-        """Creates design matrix from feature matrix X and intercept if added."""
-        if self.fit_intercept:
-            return sm.add_constant(X, has_constant="add")
-        else:
-            return X
-
     def _validate_penalty_weights(self) -> None:
         """Check penalty_weights against the features seen in fit.
 
-        Must run after _check_X(reset=True), which sets feature_names_in_.
+        Must run after _check_X_y(reset=True), which sets feature_names_in_.
 
         Raises:
             ValueError: if weights are given but X had no feature names (NumPy input),
@@ -502,6 +649,12 @@ class RegularisedLogitClassifier(BinaryClassifier):
                 dtype=np.float64,
             )
         if self.fit_intercept:
+            # If an intercept is included, it should not be penalised
+            # Penalty is included to reduce the parameters such that only predictive
+            # features make it into the model. This does not apply to the offset term
+            # where you simply want the 'correct' offset and you don't care about its
+            # size. If you want to centre the distribution around 0, offset should be
+            # set to False.
             weights = np.concatenate([[0.0], weights])
         if len(weights) != n_design_columns:
             raise ValueError(
@@ -512,7 +665,7 @@ class RegularisedLogitClassifier(BinaryClassifier):
 
     def _fit_backend(
         self,
-        X: pd.DataFrame | npt.NDArray[Any],
+        X: FeatureMatrix,
         y: npt.NDArray[np.intp],
         **fit_kwargs: Any,
     ) -> Any:
@@ -540,14 +693,13 @@ class RegularisedLogitClassifier(BinaryClassifier):
                 f"l1_wt must be between 0 and 1. Current value: {self.l1_wt}"
             )
         self._validate_penalty_weights()
-        X_design = self._design(X)
 
-        model = sm.GLM(y, X_design, family=sm.families.Binomial(), missing="raise")
+        model = sm.GLM(y, X, family=sm.families.Binomial(), missing="raise")
         if self.alpha == 0:
             return model.fit(maxiter=self.maxiter)
         return model.fit_regularized(
             method="elastic_net",
-            alpha=self._penalty(X_design.shape[1]),
+            alpha=self._penalty(X.shape[1]),
             L1_wt=self.l1_wt,
             maxiter=self.maxiter,
             refit=self.refit,
@@ -555,11 +707,20 @@ class RegularisedLogitClassifier(BinaryClassifier):
 
     def _predict_backend(
         self,
-        X: pd.DataFrame | npt.NDArray[Any],
+        X: FeatureMatrix,
     ) -> npt.NDArray[np.float64]:
         return np.asarray(
-            self.trained_model_.predict(self._design(X)), dtype=np.float64
+            self.trained_model_.predict(X),
+            dtype=np.float64,
         )
+
+    @override
+    def _prepare_X_for_backend(self, X: npt.NDArray[Any]) -> FeatureMatrix:
+        if hasattr(self, "feature_names_in_"):
+            X = pd.DataFrame(X, columns=self.feature_names_in_)
+        if self.fit_intercept:
+            return sm.add_constant(X, has_constant="add")
+        return X
 
 
 def main():
