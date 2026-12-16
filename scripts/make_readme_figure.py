@@ -15,12 +15,15 @@ import numpy as np
 import pandas as pd
 from config import CAT_VARS, DATA, NUM_VARS, RANDOM_SEED, ROOT
 from sklearn.compose import ColumnTransformer
-from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score, roc_curve
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from lib.model_development import LightGbmModelBuilder
+from lib.model_development import (
+    LightGBMBinaryClassifier,
+    ModelRunner,
+    RegularisedLogitClassifier,
+)
 
 
 OUTPUT = ROOT / "docs" / "images" / "roc_comparison.png"
@@ -48,7 +51,7 @@ def fit_champion(X_train, y_train, X_test) -> tuple[np.ndarray, np.ndarray]:
                     ]
                 ),
             ),
-            ("clf", LogisticRegression(max_iter=1000, C=np.inf)),
+            ("clf", RegularisedLogitClassifier(maxiter=1000, alpha=0.0)),
         ]
     ).fit(X_train, y_train)
     return model.predict_proba(X_train)[:, 1], model.predict_proba(X_test)[:, 1]
@@ -56,9 +59,11 @@ def fit_champion(X_train, y_train, X_test) -> tuple[np.ndarray, np.ndarray]:
 
 def fit_challenger(X_train, y_train, X_test, y_test) -> tuple[np.ndarray, np.ndarray]:
     """LightGBM with default parameters, as in notebook 04."""
-    results = LightGbmModelBuilder.from_split_data(
-        X_train, y_train, X_test, y_test, {"verbose": -1}, random_state=RANDOM_SEED
-    ).run()
+    model = LightGBMBinaryClassifier(
+        random_state=RANDOM_SEED, lgbm_params={"verbose": -1}
+    )
+    results = ModelRunner(model, X_train, y_train, X_test, y_test).run()
+
     return results["pred_train"], results["pred_test"]
 
 

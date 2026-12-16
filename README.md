@@ -104,15 +104,29 @@ files into `data/raw/`.
 | [`00_EDA_Taiwan_dataset`](notebooks/00_EDA_Taiwan_dataset.ipynb) | Profiling, variable typing, cleaning of undocumented codes |
 | [`01_EDA_LCData`](notebooks/01_EDA_LCData.ipynb) | First look at the Lending Club data |
 | [`02_Data_preparation_Taiwan_Dataset`](notebooks/02_Data_preparation_Taiwan_Dataset.ipynb) | Stratified 80/20 train/test split |
-| [`03_champion_logistic`](notebooks/03_champion_logistic.ipynb) | Logistic regression in an sklearn `Pipeline` (scaling + one-hot encoding) |
-| [`04_challenger_LightGBM`](notebooks/04_challenger_LightGBM.ipynb) | LightGBM challenger, built with the shared `ModelBuilder` interface |
+| [`03_champion_logistic`](notebooks/03_champion_logistic.ipynb) | Logistic regression (statsmodels GLM) in an sklearn `Pipeline` (scaling + one-hot encoding) |
+| [`04_challenger_LightGBM`](notebooks/04_challenger_LightGBM.ipynb) | LightGBM challenger, run through the shared `ModelRunner` |
 
 Reusable modelling code lives in [`lib/`](lib/), not in the notebooks.
-[`lib/model_development.py`](lib/model_development.py) defines an abstract
-`ModelBuilder` base class. It fixes a common interface (`train`,
-`predict_*`, `run`) and supports an optional out-of-time hold-out sample.
-New challengers plug into the same comparison without the evaluation code
-changing.
+[`lib/model_development.py`](lib/model_development.py) wraps very different
+backends behind one sklearn-compatible contract (`fit`, `predict`,
+`predict_proba`):
+
+- `RegularisedLogitClassifier`: statsmodels GLM logistic regression with
+  optional lasso, ridge or elastic net, per-feature penalty weights (to force
+  variables in) and post-lasso refitting. Unlike sklearn's
+  `LogisticRegression`, the unpenalised fit gives standard errors and a full
+  `summary()`, so it serves as the interpretable champion.
+- `LightGBMBinaryClassifier`: the LightGBM challenger, with its tunable
+  hyperparameters as named arguments.
+
+Because every model is a proper sklearn estimator, it works in `Pipeline`s,
+cross-validation and grid search. Template-method base classes
+(`StatisticalModel`, `BinaryClassifier`) handle input validation once, so a
+new backend only implements a fit hook and a predict hook. `ModelRunner`
+fits any model or `Pipeline` and predicts on train, test and an optional
+out-of-time hold-out sample, so challengers plug into the same comparison
+without the evaluation code changing.
 
 Shared constants, including paths, the random seed, the target variable
 and feature lists, are kept in a single [`config.py`](config.py), so the
@@ -147,7 +161,7 @@ uv run jupyter lab
 ├── data/                      # gitignored: raw → interim → processed
 ├── docs/images/               # figures used in this README
 ├── lib/
-│   └── model_development.py   # ModelBuilder ABC + LightGBM implementation
+│   └── model_development.py   # sklearn-compatible classifiers + ModelRunner
 ├── notebooks/                 # numbered analysis pipeline (00 → 04)
 ├── scripts/                   # reproducible figure generation
 └── tests/                     # pytest suite for lib/
@@ -158,8 +172,9 @@ uv run jupyter lab
 ## Engineering practices
 
 - **Tested:** `lib/` has a pytest suite that runs on synthetic data, so it
-  needs no data download. It covers the builders' interfaces, error
-  handling, reproducibility and the two construction paths.
+  needs no data download. A shared contract suite runs against every model,
+  and backend-specific tests check the GLM against statsmodels and sklearn
+  and the LightGBM wrapper against plain LightGBM.
 - **Reproducible environment:** dependencies are locked in `uv.lock`, and
   `pyproject.toml` is the single source of truth. A fixed seed is used for
   every split and model fit.
@@ -176,9 +191,11 @@ uv run jupyter lab
 This is the near-term plan. It will be extended as the project develops.
 
 - [x] Logistic regression champion
-- [x] LightGBM challenger, built on a shared `ModelBuilder` interface
-- [x] Unit tests for the model builders
-- [ ] Linear and logistic regression baselines built on `ModelBuilder`
+- [x] LightGBM challenger
+- [x] sklearn-compatible model classes with a shared `ModelRunner`
+- [x] Unit tests for the model classes and runner
+- [x] Regularised (lasso / ridge / elastic net) logistic regression
+- [ ] Monotonic constraints for LightGBM, set by feature name
 - [ ] Random forest challenger
 - [ ] Hyperparameter tuning (cross-validated) for the challengers
 - [ ] Basic feature selection
