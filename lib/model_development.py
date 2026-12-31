@@ -419,7 +419,11 @@ class LightGBMBinaryClassifier(BinaryClassifier):
         n_estimators: int | None = None,
         random_state: int | None = None,
         min_child_samples: int | None = None,
+        reg_alpha: float | None = None,
         reg_lambda: float | None = None,
+        colsample_bytree: float | None = None,
+        subsample: float | None = None,
+        subsample_freq: float | None = None,
         lgbm_params: dict | None = None,
     ):
         """Store the hyperparameters. Nothing is validated or built until fit().
@@ -437,7 +441,14 @@ class LightGBMBinaryClassifier(BinaryClassifier):
             when sampling rows or features.
             min_child_samples (int | None, optional): Minimum rows per leaf. Raise it
             to reduce overfitting, especially when defaults are rare. (20)
+            reg_alpha (float | None, optional): L1 penalty on the leaf values. (0.0)
             reg_lambda (float | None, optional): L2 penalty on the leaf values. (0.0)
+            colsample_bytree (str | None, optional): Specify the proportion of features
+            that are included on each iteration. (1.0)
+            subsample (float | None, optional): Specify the proportion of the sample
+            used when training on each iteration specified by subsample_freq. (1.0)
+            subsample_freq (float | None, optional): Specifies how many iterations after
+            which subsampling is repeated (i.e., after every k-th iteration). (0)
             lgbm_params (dict | None, optional): Any other LGBMClassifier arguments,
             e.g. {"subsample": 0.8, "subsample_freq": 1}. Setting an argument both here
             and by name raises an error in fit().
@@ -448,7 +459,11 @@ class LightGBMBinaryClassifier(BinaryClassifier):
         self.n_estimators = n_estimators
         self.random_state = random_state
         self.min_child_samples = min_child_samples
+        self.reg_alpha = reg_alpha
         self.reg_lambda = reg_lambda
+        self.colsample_bytree = colsample_bytree
+        self.subsample = subsample
+        self.subsample_freq = subsample_freq
         self.lgbm_params = lgbm_params
 
     def __sklearn_tags__(self) -> Tags:
