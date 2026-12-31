@@ -15,8 +15,8 @@ against more flexible ML models. The aim is to measure how much predictive
 power each approach adds, and what it costs in explainability.
 
 > **Status: work in progress.** A logistic regression champion and a
-> LightGBM challenger are trained and evaluated. See the [roadmap](#roadmap)
-> for what comes next.
+> LightGBM challenger, tuned by cross-validation, are trained and evaluated.
+> See the [roadmap](#roadmap) for what comes next.
 
 ---
 
@@ -40,24 +40,36 @@ Two datasets are used, on purpose:
 
 ![ROC curves for the champion and challenger models on the test set](docs/images/roc_comparison.png)
 
-| Model | Role | Train Gini | Test Gini | Test AUC |
-|---|---|---:|---:|---:|
-| Logistic regression | Champion | 0.459 | **0.420** | 0.710 |
-| LightGBM (default params) | Challenger | 0.769 | **0.551** | 0.776 |
+| Model | Role | CV Gini | Train Gini | Test Gini | Test AUC |
+|---|---|---:|---:|---:|---:|
+| Logistic regression | Champion | 0.454 ± 0.023 | 0.459 | **0.420** | 0.710 |
+| LightGBM, tuned by CV | Challenger | 0.573 ± 0.011 | 0.635 | **0.562** | 0.781 |
 
-Evaluated on a stratified 20% test set of 6,000 accounts.
 Gini = 2 × AUC − 1, the standard measure of discrimination in credit risk.
+CV Gini is the mean ± standard deviation over 5 stratified folds of the
+24,000-account training set. Train and test Gini come from refitting on the
+whole training set and scoring a stratified 20% test set of 6,000 accounts.
+With 6,000 test accounts, a test Gini has a standard error of about 0.016,
+so smaller differences are noise.
 
 **Takeaways**
 
-- The untuned challenger improves on the champion by about 13 Gini points.
-  This suggests there is non-linear signal the linear model misses.
+- The tuned challenger improves on the champion by about 14 Gini points,
+  on both CV and the test set. There is non-linear signal the linear model
+  misses.
 - Both models separate the highest-risk accounts about equally well (the
   bottom left of the ROC curve). The challenger's advantage comes in the
   middle of the score range.
-- The challenger's train Gini (0.77) is much higher than its test Gini
-  (0.55), which shows it overfits with default settings. Tuning comes
-  before any conclusion is drawn about the champion.
+- Tuning barely changes discrimination. The default, a hand-restricted and
+  the tuned LightGBM score 0.551, 0.557 and 0.562 test Gini, all within
+  one standard error. In a randomised search over 150 candidates, only the
+  learning rate (with the number of trees it needs) clearly affected CV
+  Gini. LightGBM looks to be near the limit of what this dataset supports,
+  at about 0.55 to 0.57 Gini.
+- What tuning does buy is less overfitting: the gap between train and test
+  Gini falls from 0.22 with default settings to 0.07. The tuned model was
+  chosen on CV alone, without looking at the test set. Details are in
+  [`04_challenger_LightGBM`](notebooks/04_challenger_LightGBM.ipynb).
 
 To regenerate the figure and table, run
 `uv run python scripts/make_readme_figure.py`.
@@ -105,7 +117,7 @@ files into `data/raw/`.
 | [`01_EDA_LCData`](notebooks/01_EDA_LCData.ipynb) | First look at the Lending Club data |
 | [`02_Data_preparation_Taiwan_Dataset`](notebooks/02_Data_preparation_Taiwan_Dataset.ipynb) | Stratified 80/20 train/test split |
 | [`03_champion_logistic`](notebooks/03_champion_logistic.ipynb) | Logistic regression (statsmodels GLM) in an sklearn `Pipeline` (scaling + one-hot encoding) |
-| [`04_challenger_LightGBM`](notebooks/04_challenger_LightGBM.ipynb) | LightGBM challenger, run through the shared `ModelRunner` |
+| [`04_challenger_LightGBM`](notebooks/04_challenger_LightGBM.ipynb) | LightGBM challenger, run through the shared `ModelRunner` and tuned by randomised search with 5-fold stratified CV |
 
 Reusable modelling code lives in [`lib/`](lib/), not in the notebooks.
 [`lib/model_development.py`](lib/model_development.py) wraps very different
@@ -197,7 +209,7 @@ This is the near-term plan. It will be extended as the project develops.
 - [x] Regularised (lasso / ridge / elastic net) logistic regression
 - [ ] Monotonic constraints for LightGBM, set by feature name
 - [ ] Random forest challenger
-- [ ] Hyperparameter tuning (cross-validated) for the challengers
+- [x] Cross-validated hyperparameter tuning for the LightGBM challenger
 - [ ] Basic feature selection
 - [ ] Carry the pipeline over to the Lending Club data
 
