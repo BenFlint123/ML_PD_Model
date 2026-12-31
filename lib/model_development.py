@@ -391,6 +391,14 @@ class LightGBMBinaryClassifier(BinaryClassifier):
         argument goes in lgbm_params. Entries in lgbm_params can't be tuned one by one
         in a grid search; to tune one, make it a named argument.
 
+        Aliases: many LightGBM parameters have several names, e.g. subsample is
+        also bagging_fraction, and colsample_bytree is also feature_fraction. fit()
+        only catches an argument set twice under the same name. If lgbm_params uses
+        an alias of a named argument, both values reach LightGBM, which warns and
+        keeps one of them. Before adding a key to lgbm_params, check it isn't an
+        alias of a named argument in the LightGBM parameters documentation:
+        https://lightgbm.readthedocs.io/en/latest/Parameters.html
+
     Extra arguments to fit() are passed to LGBMClassifier.fit(), e.g. sample_weight,
     eval_set or categorical_feature. They are passed as they are: the y in eval_set is
     not encoded, so it must already be 0/1. X is converted to a numeric array first, so
@@ -423,7 +431,7 @@ class LightGBMBinaryClassifier(BinaryClassifier):
         reg_lambda: float | None = None,
         colsample_bytree: float | None = None,
         subsample: float | None = None,
-        subsample_freq: float | None = None,
+        subsample_freq: int | None = None,
         lgbm_params: dict | None = None,
     ):
         """Store the hyperparameters. Nothing is validated or built until fit().
@@ -443,15 +451,17 @@ class LightGBMBinaryClassifier(BinaryClassifier):
             to reduce overfitting, especially when defaults are rare. (20)
             reg_alpha (float | None, optional): L1 penalty on the leaf values. (0.0)
             reg_lambda (float | None, optional): L2 penalty on the leaf values. (0.0)
-            colsample_bytree (str | None, optional): Specify the proportion of features
-            that are included on each iteration. (1.0)
-            subsample (float | None, optional): Specify the proportion of the sample
-            used when training on each iteration specified by subsample_freq. (1.0)
-            subsample_freq (float | None, optional): Specifies how many iterations after
-            which subsampling is repeated (i.e., after every k-th iteration). (0)
+            colsample_bytree (float | None, optional): Fraction of features sampled
+            for each tree. (1.0)
+            subsample (float | None, optional): Fraction of rows sampled for each
+            tree. Only used when subsample_freq > 0. (1.0)
+            subsample_freq (int | None, optional): Resample the rows every k trees;
+            0 turns row sampling off. (0)
             lgbm_params (dict | None, optional): Any other LGBMClassifier arguments,
-            e.g. {"subsample": 0.8, "subsample_freq": 1}. Setting an argument both here
-            and by name raises an error in fit().
+            e.g. {"verbose": -1, "n_jobs": 1}. Setting an argument both here and by
+            name raises an error in fit(), but only under the same name: an alias
+            (e.g. "bagging_fraction" for subsample) is not caught. See the class
+            docstring.
         """
         self.num_leaves = num_leaves
         self.max_depth = max_depth

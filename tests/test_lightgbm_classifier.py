@@ -24,7 +24,11 @@ NAMED_HYPERPARAMETERS = {
     "n_estimators": 30,
     "random_state": 7,
     "min_child_samples": 10,
+    "reg_alpha": 0.1,
     "reg_lambda": 0.5,
+    "colsample_bytree": 0.8,
+    "subsample": 0.8,
+    "subsample_freq": 1,
 }
 QUIET = {"verbose": -1}
 
@@ -43,7 +47,8 @@ class TestHyperparameters:
         assert model.trained_model_.get_params()[name] == value
 
     def test_lgbm_params_reach_backend(self, make_lgbm, X, y):
-        extras = {"verbose": -1, "subsample": 0.8, "subsample_freq": 1}
+        # Only arguments that aren't named in the constructor belong in lgbm_params.
+        extras = {"verbose": -1, "colsample_bynode": 0.8, "subsample_for_bin": 1000}
         model = make_lgbm(lgbm_params=extras).fit(X, y)
         backend = model.trained_model_.get_params()
         assert {k: backend[k] for k in extras} == extras
@@ -86,6 +91,20 @@ class TestLightGBMBehaviour:
         ours = make_lgbm(**settings).fit(X, y).predict_proba(X)
         plain = lgbm.LGBMClassifier(**settings, **QUIET).fit(X, y).predict_proba(X)
         np.testing.assert_allclose(ours, plain)
+
+    def test_subsample_only_takes_effect_with_subsample_freq(self, make_lgbm, X, y):
+        # LightGBM ignores subsample (bagging) unless subsample_freq > 0. Worth
+        # pinning down, since tuning subsample alone would silently do nothing.
+        settings = {"n_estimators": 20, "random_state": 0}
+        baseline = make_lgbm(**settings).fit(X, y).predict_proba(X)
+        no_freq = make_lgbm(**settings, subsample=0.5).fit(X, y).predict_proba(X)
+        bagged = (
+            make_lgbm(**settings, subsample=0.5, subsample_freq=1)
+            .fit(X, y)
+            .predict_proba(X)
+        )
+        np.testing.assert_allclose(no_freq, baseline)
+        assert not np.allclose(bagged, baseline)
 
     def test_set_params_changes_the_backend(self, make_lgbm, X, y):
         model = make_lgbm().set_params(learning_rate=0.01).fit(X, y)
