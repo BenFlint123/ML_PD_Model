@@ -212,6 +212,8 @@ This is the near-term plan. It will be extended as the project develops.
 - [x] Cross-validated hyperparameter tuning for the LightGBM challenger
 - [ ] Basic feature selection
 - [ ] Carry the pipeline over to the Lending Club data
+- [ ] Optional: faster penalised logistic regression fits (sklearn's `saga`
+  solver), to allow a wider hyperparameter search
 
 ---
 
