@@ -127,3 +127,30 @@ Loose ends: the LightGBM docstring (remove the template filler); optional `__ini
 - `clone`, and tuning through `GridSearchCV` (`model__monotone_constraints`).
 
 **Afterwards.** Compare AUC and log loss with and without constraints in notebook 04. A small loss is normal, and a large one suggests a direction is wrong or the data disagrees with it.
+
+## Optional improvement: faster penalised logit fits (saga backend)
+
+**Why.** Penalised statsmodels fits are slow, which limits how many candidates a randomised search can try. `fit_regularized` runs coordinate descent in Python and builds a one-variable GLM for every coefficient on every sweep. With `n_jobs=-1`, 10 candidates × 5 folds takes about a minute, so this is only worth doing for a larger search.
+
+**Evidence (1 Jan 2027).** One CV fold (19,200 rows × 26 features), 10 sampled candidates, fitted one at a time:
+- statsmodels took 117s in total and `LogisticRegression(solver="saga")` took 19s, about 6x faster. Validation AUCs agreed to within 0.001.
+- Small alphas are the slow ones: over 20s per statsmodels fit below about 5e-4, against under 2s above about 5e-3.
+- AUC was almost flat below alpha = 1e-3 (0.7424 to 0.7432), so more iterations may not improve it much.
+
+**Approach.** Keep the `RegularisedLogitClassifier` interface and choose the backend in `_fit_backend`, with a matching change in `_predict_backend`. Nothing is lost on inference, because penalised statsmodels fits have no standard errors either.
+
+| Case | Backend |
+|---|---|
+| `alpha == 0` | statsmodels `GLM.fit()`, unchanged |
+| `alpha > 0` | sklearn `saga` with `l1_ratio=l1_wt`, `C=1/(n*alpha)` |
+| `alpha > 0` with `penalty_weights` | statsmodels `fit_regularized`, as sklearn has no per-feature penalty |
+
+**Watch for.**
+- `n` in `C` is the number of rows passed to `fit`, so the conversion must happen inside `_fit_backend`.
+- `_prepare_X_for_backend` adds a constant column, which `saga` would penalise. Drop it and use sklearn's `fit_intercept`.
+- `_predict_backend` needs `predict_proba(X)[:, 1]` for this backend, because sklearn's `predict` returns class labels.
+- `refit=True` needs its own unpenalised GLM fit on the non-zero features, or can stay on statsmodels.
+- `trained_model_` would no longer have `.params` for these fits. Update the docstring and any code that reads it.
+- `saga` is stochastic, so set `random_state`. It may also need a higher `max_iter` than the current default of 100.
+
+**Tests.** Coefficients and predictions match `fit_regularized` for lasso, ridge and elastic net, with and without an intercept. The `penalty_weights` and `refit` tests still pass.
