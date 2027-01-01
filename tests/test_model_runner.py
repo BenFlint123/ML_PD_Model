@@ -8,6 +8,7 @@ import pytest
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.datasets import make_classification, make_regression
 from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import RandomizedSearchCV, StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -251,3 +252,80 @@ class TestRun:
         np.testing.assert_array_equal(
             result["pred_test"], result["model"].predict(X[200:])
         )
+
+
+# ----------------------------------------------------------------------------
+# run() with a hyperparameter search
+# ----------------------------------------------------------------------------
+class TestRunWithSearch:
+    """ModelRunner accepts an unfitted RandomizedSearchCV as its model: run() fits
+    the search, and predictions come from the refitted best estimator."""
+
+    @pytest.fixture
+    def search(self, make_lgbm) -> RandomizedSearchCV:
+        return RandomizedSearchCV(
+            make_lgbm(),
+            param_distributions={
+                "num_leaves": [3, 7, 15],
+                "learning_rate": [0.05, 0.1],
+            },
+            n_iter=3,
+            cv=StratifiedKFold(n_splits=3, shuffle=True, random_state=0),
+            scoring="roc_auc",
+            random_state=0,
+        )
+
+    @pytest.fixture
+    def search_runner(self, frames, search) -> ModelRunner:
+        return ModelRunner.from_frames(
+            frames["train"],
+            frames["test"],
+            FEATURES,
+            TARGET,
+            search,
+            input_holdout_data=frames["holdout"],
+        )
+
+    def test_returns_a_fitted_search(self, search_runner):
+        fitted = search_runner.run()["model"]
+        assert isinstance(fitted, RandomizedSearchCV)
+        assert len(fitted.cv_results_["params"]) == 3
+        assert isinstance(fitted.best_estimator_, LightGBMBinaryClassifier)
+        assert hasattr(fitted.best_estimator_, "trained_model_")
+
+    def test_predictions_come_from_the_best_estimator(self, search_runner):
+        result = search_runner.run()
+        best = result["model"].best_estimator_
+        for name in ["train", "test", "holdout"]:
+            expected = best.predict_proba(result[f"X_{name}"])[:, 1]
+            np.testing.assert_array_equal(result[f"pred_{name}"], expected)
+
+    def test_leaves_the_search_unfitted(self, search_runner, search):
+        search_runner.run()
+        assert search_runner.model is search
+        assert not hasattr(search, "best_estimator_")
+
+    def test_seeded_search_is_reproducible(self, search_runner):
+        first, second = search_runner.run(), search_runner.run()
+        assert first["model"].best_params_ == second["model"].best_params_
+        np.testing.assert_array_equal(first["pred_test"], second["pred_test"])
+
+    def test_fit_params_reach_the_best_estimator(self, frames):
+        weights = np.ones(len(frames["train"]))
+        search = RandomizedSearchCV(
+            RecordingClassifier(),
+            param_distributions={},
+            n_iter=1,
+            cv=2,
+            scoring="roc_auc",
+        )
+        runner = ModelRunner.from_frames(
+            frames["train"],
+            frames["test"],
+            FEATURES,
+            TARGET,
+            search,
+            fit_params={"sample_weight": weights},
+        )
+        best = runner.run()["model"].best_estimator_
+        np.testing.assert_array_equal(best.fit_kwargs_["sample_weight"], weights)
